@@ -1,4 +1,4 @@
-name: Python Application CI-CD
+name: GitHub Actions CI/CD
 
 on:
   push:
@@ -7,63 +7,91 @@ on:
 
   workflow_dispatch:
 
+permissions:
+  id-token: write
+  contents: read
+
 jobs:
-  build-and-deploy:
+
+  test:
+    name: Python Testing
     runs-on: ubuntu-latest
 
     steps:
-
-      # 1. Checkout source code
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      # 2. Setup Python
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.11'
 
-      # 3. Install dependencies
       - name: Install Dependencies
         run: |
           pip install -r requirements.txt
+          pip install pytest
 
-      # 4. Run tests
-      - name: Run Tests
-        run: |
-          pytest -v
+      - name: Run Python Tests
+        run: pytest -v
 
-      # 5. Build Docker image
+  build-and-push:
+    name: Build and Push Docker Image
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
       - name: Build Docker Image
         run: |
-          docker build -t github-actions-demo .
+          docker build -t github-actions-demo:${{ github.sha }} .
 
-      # 6. Configure SSH
-      - name: Configure SSH
+      - name: Push Docker Image to ECR
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: github-actions-demo
+          IMAGE_TAG: ${{ github.sha }}
         run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -H "${{ secrets.EC2_HOST }}" >> ~/.ssh/known_hosts
+          docker tag github-actions-demo:${IMAGE_TAG} ${REGISTRY}/${REPOSITORY}:${IMAGE_TAG}
+          docker tag github-actions-demo:${IMAGE_TAG} ${REGISTRY}/${REPOSITORY}:latest
+          docker push ${REGISTRY}/${REPOSITORY}:${IMAGE_TAG}
+          docker push ${REGISTRY}/${REPOSITORY}:latest
 
-      # 7. Copy application to EC2
-      - name: Copy Application
-        run: |
-          rsync -az \
-          -e "ssh -i ~/.ssh/deploy_key" \
-          --exclude '.git' \
-          ./ ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}:/home/ubuntu/app/
+  deploy:
+    name: Deploy to EC2
+    needs: build-and-push
+    runs-on: ubuntu-latest
 
-      # 8. Deploy application
-      - name: Deploy to EC2
-        run: |
-          ssh -i ~/.ssh/deploy_key \
-          ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }} << 'EOF'
+    steps:
+      - name: Deploy Application on EC2
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USERNAME }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            aws ecr get-login-password --region ap-south-1 | docker login --username AWS --password-stdin 052081695918.dkr.ecr.ap-south-1.amazonaws.com
 
-            cd /home/ubuntu/app
+            docker pull 052081695918.dkr.ecr.ap-south-1.amazonaws.com/github-actions-demo:latest
 
-            sudo docker compose up -d --build
+            docker stop github-actions-demo || true
+            docker rm github-actions-demo || true
 
-            sudo docker ps
+            docker run -d \
+              --name github-actions-demo \
+              --restart unless-stopped \
+              -p 80:5000 \
+              052081695918.dkr.ecr.ap-south-1.amazonaws.com/github-actions-demo:latest
 
-          EOF
+            docker ps
