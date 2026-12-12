@@ -4,7 +4,7 @@ app = Flask(__name__)
 
 @app.route("/")
 def home():
-    return "Application deployed successfully using GitHub Actions!"
+    return "Application deployed successfully using GitHub Actions! and image pushed ro ECR"
 
 @app.route("/health")
 def health():
