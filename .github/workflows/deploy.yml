@@ -1,4 +1,6 @@
-#Adedline
+permissions:
+  id-token: write
+  contents: read
 name: GitHub Actions CI/CD
 
 on:
